@@ -67,6 +67,8 @@ takes a second longer: it compiles a small helper and keeps it in the same folde
 | `-NoJoinNotification` | No phone notification when someone joins |
 | `-NoDropAlert` | No warning when many people leave at once |
 | `-DropMin <n>`, `-DropPercent <n>`, `-DropWindow <seconds>` | When the drop alert fires (default 2 people, 25 %, 60 seconds), see [Drop alert](#drop-alert) |
+| `-DropRepeat <n>` | How many times the drop notification is sent, 3 seconds apart (default 3) |
+| `-DropPage <page id>` | The page the phone switches to with a drop alert, such as the one holding the widget (default: none) |
 
 ## 2. Start the bridge with Windows
 
@@ -110,7 +112,7 @@ Add a **Custom HTML** widget to a page (a whole page, 12 × 6, or half of one wo
 - a dot and the state: green **In meeting**, orange **Muted**, grey **No meeting** or **Bridge off**;
 - the number of people in the meeting;
 - **Mute**, **Stop video** and **Leave**. Leave asks for a second tap within 3 seconds;
-- an orange **People are leaving: 12 → 8** banner for a minute after a [drop](#drop-alert).
+- an orange **People are leaving: 12 → 8** banner for a minute after a [drop](#drop-alert), with a siren.
 
 The labels follow the phone's language: Spanish on a phone set to Spanish, English otherwise. A key stays dimmed until
 the next update after a tap, about a second.
@@ -118,14 +120,22 @@ the next update after a tap, about a second.
 ## Drop alert
 
 When the participant count falls abruptly, for example because the meeting is wrapping up while Zoom is behind
-other windows, `watch` sends a notification that vibrates, chimes and lights up the night screen (*"People are
-leaving: 12 -> 8 in the meeting"*), and the widget shows a banner for a minute.
+other windows, the phone makes sure you notice:
+
+- `watch` sends an error-level notification (the long vibration, a chime, and it lights up the night screen):
+  *"People are leaving: 12 -> 8 in the meeting"*, three times, 3 seconds apart (`-DropRepeat`);
+- with `-DropPage <page id>`, the first one also switches the phone to the page that holds the widget;
+- the widget plays a two-tone siren for 6 seconds, at full volume and pitched at 2–3 kHz, where a phone's speaker is
+  loudest, and shows a banner for a minute. Tap the banner to stop the siren.
+
+The siren and the chime play at the phone's **media** volume, not the ringer's. Raising **Settings › General › Display
+› Sound volume** in PhoneBox makes the chime louder too.
 
 A drop is measured from the highest count of the last 60 seconds: at least **2 people** and at least **25 %** of them
 must have left. One person leaving a meeting of two is not a drop; 12 → 8 or 4 → 2 is, whether they leave together or
 one by one within the minute. The drop has to show on two readings in a row (about 2 seconds), so a count Zoom
-misreads for a moment is ignored. After an alert, the next one is measured from the new count, so 12 → 8 → 4 warns twice. The meeting
-ending, or you leaving it, is not a drop.
+misreads for a moment is ignored. After an alert, the next one is measured from the new count, so 12 → 8 → 4 warns
+twice. The meeting ending, or you leaving it, is not a drop.
 
 Change the thresholds with `-DropMin`, `-DropPercent` and `-DropWindow` on the `watch` command line (in the Startup
 shortcut), or turn the alert off with `-NoDropAlert`. Moving to a breakout room changes the count Zoom shows and can

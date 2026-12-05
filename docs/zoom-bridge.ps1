@@ -27,7 +27,10 @@ param(
     [switch]$NoDropAlert,
     [ValidateRange(1, 1000)][int]$DropMin = 2,
     [ValidateRange(1, 100)][int]$DropPercent = 25,
-    [ValidateRange(5, 3600)][int]$DropWindow = 60
+    [ValidateRange(5, 3600)][int]$DropWindow = 60,
+    # how many times the drop notification is sent (3 seconds apart), and the page the phone switches to with it
+    [ValidateRange(1, 10)][int]$DropRepeat = 3,
+    [string]$DropPage = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -285,6 +288,7 @@ switch ($Action) {
         Write-Host "Zoom bridge: pushing to $Agent/api/push/$Key every $Interval s (Ctrl+C to stop)"
         $last = ''; $lastSent = [datetime]::MinValue; $lastPeople = $null
         $drops = New-DropWatch; $drop = $null; $dropUntil = [datetime]::MinValue
+        $alertsLeft = 0; $nextAlert = [datetime]::MinValue; $alertText = ''
         while ($true) {
             try {
                 $state = Get-ZoomState
@@ -296,9 +300,17 @@ switch ($Action) {
                     $drop = $found; $drop.id = [int64]($now.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds
                     $dropUntil = $now.AddSeconds(60)
                     Write-Host "$(Get-Date -Format T) participants dropped from $($found.from) to $($found.to)"
-                    try { Send-Agent '/api/notify' @{ title = 'Zoom'; text = "People are leaving: $($found.from) -> $($found.to) in the meeting"; level = 'warn'; vibrate = $true; sound = $true; wake = $true; seconds = 10 } } catch { }
+                    $alertText = "People are leaving: $($found.from) -> $($found.to) in the meeting"
+                    $alertsLeft = $DropRepeat; $nextAlert = $now
                 }
-                if ($null -eq $people -or $now -ge $dropUntil) { $drop = $null }
+                if ($null -eq $people -or $now -ge $dropUntil) { $drop = $null; $alertsLeft = 0 }
+                # level "error": the phone's longer vibration. Sent again a few times, so it is hard to miss.
+                if ($alertsLeft -gt 0 -and $now -ge $nextAlert) {
+                    $note = @{ title = 'Zoom'; text = $alertText; level = 'error'; vibrate = $true; sound = $true; wake = $true; seconds = 10 }
+                    if ($DropPage -and $alertsLeft -eq $DropRepeat) { $note.page = $DropPage }
+                    try { Send-Agent '/api/notify' $note } catch { }
+                    $alertsLeft--; $nextAlert = $now.AddSeconds(3)
+                }
                 if ($drop) { $state.drop = $drop }
                 $json = $state | ConvertTo-Json -Compress
                 if ($json -ne $last -or ((Get-Date) - $lastSent).TotalSeconds -ge 10) {

@@ -81,9 +81,41 @@
     for (const b of [mic, cam, leave]) { b.disabled = !on; b.classList.toggle('busy', busy); }
   }
 
+  // An alarm louder than the panel's chime when the participant count drops: a two-tone siren for a few seconds.
+  // It plays at the phone's media volume.
+  // Tap the banner to stop it. Only for a drop that is new: one shown again a while later stays quiet.
+  // Full scale, and pitched at 2-3 kHz, where a phone's small speaker is loudest (it barely plays below 1 kHz).
+  const ALARM_SECONDS = 6, ALARM_VOLUME = 1, ALARM_HIGH = 2900, ALARM_LOW = 2200;
+  let heardDrop = null, alarm = null;
+  function stopAlarm() { if (alarm) { try { alarm.close(); } catch (_) {} alarm = null; } }
+  function playAlarm() {
+    stopAlarm();
+    try {
+      const ctx = alarm = new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.resume) ctx.resume();
+      const gain = ctx.createGain(), osc = ctx.createOscillator(), t0 = ctx.currentTime + 0.3;
+      osc.type = 'square';
+      for (let t = 0; t < ALARM_SECONDS; t += 0.5) {
+        osc.frequency.setValueAtTime(ALARM_HIGH, t0 + t);
+        osc.frequency.setValueAtTime(ALARM_LOW, t0 + t + 0.25);
+      }
+      gain.gain.setValueAtTime(ALARM_VOLUME, t0);
+      gain.gain.setValueAtTime(0, t0 + ALARM_SECONDS);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0); osc.stop(t0 + ALARM_SECONDS);
+      setTimeout(() => { if (alarm === ctx) stopAlarm(); }, (ALARM_SECONDS + 1) * 1000);
+    } catch (_) { alarm = null; }
+  }
+  $('alert').onclick = stopAlarm;
+
   phonebox.on('push', (items) => {
     const item = items && items[KEY];
     zoom = item && item.data && typeof item.data === 'object' ? item.data : null;
+    const drop = zoom && zoom.inMeeting && zoom.drop;
+    if (drop && drop.id !== heardDrop) {
+      heardDrop = drop.id;
+      if (Math.abs(Date.now() - drop.id) < 20000) playAlarm();
+    }
     busyUntil = 0;
     if (!(zoom && zoom.inMeeting)) { clearTimeout(confirmTimer); confirmTimer = 0; }
     render();
