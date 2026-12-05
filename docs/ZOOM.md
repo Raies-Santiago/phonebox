@@ -3,7 +3,7 @@
 PhoneBox can show the Zoom meeting you are in (**Live** or **Muted**, whether your video is on, how many people are in
 it) and give you three keys on the phone: **mute / unmute**, **start / stop video** and **leave**. They work while
 Zoom is minimized or behind other windows, so the meeting stays in reach while you work in something else. The phone
-vibrates when someone joins.
+vibrates when someone joins, and warns you when many people leave at once (see [Drop alert](#drop-alert)).
 
 A small PowerShell script, the Zoom bridge, reads the Zoom desktop client's meeting toolbar through Windows
 accessibility (MSAA), the way a screen reader does, and presses its buttons the same way. It sends the state to the
@@ -24,6 +24,7 @@ video"* and *"Participants, 3 participants"*, and sends to the agent on this com
 | `muted`, `videoOn` | Your microphone and camera in Zoom |
 | `participants` | How many people are in the meeting, you included |
 | `value`, `sub`, `level` | The same as text (**Live** / **Muted** / **No meeting**, "3 participants"), so a **Pushed value** widget can show it too |
+| `drop` | For a minute after many people leave at once: `{ from, to, id }`, see [Drop alert](#drop-alert) |
 | `lastAction` | What the last key did, for troubleshooting |
 
 Participant names, the meeting's title, ID and chat never leave Zoom. The bridge makes no other connection; see the
@@ -64,6 +65,8 @@ takes a second longer: it compiles a small helper and keeps it in the same folde
 | `-Key <key>` | The key of the pushed value (default `zoom`). The widget reads `zoom`: change `KEY` at the top of its script too |
 | `-Interval <seconds>` | How often `watch` reads Zoom (default 1) |
 | `-NoJoinNotification` | No phone notification when someone joins |
+| `-NoDropAlert` | No warning when many people leave at once |
+| `-DropMin <n>`, `-DropPercent <n>`, `-DropWindow <seconds>` | When the drop alert fires (default 2 people, 25 %, 60 seconds), see [Drop alert](#drop-alert) |
 
 ## 2. Start the bridge with Windows
 
@@ -106,10 +109,27 @@ Add a **Custom HTML** widget to a page (a whole page, 12 × 6, or half of one wo
 
 - a dot and the state: green **In meeting**, orange **Muted**, grey **No meeting** or **Bridge off**;
 - the number of people in the meeting;
-- **Mute**, **Stop video** and **Leave**. Leave asks for a second tap within 3 seconds.
+- **Mute**, **Stop video** and **Leave**. Leave asks for a second tap within 3 seconds;
+- an orange **People are leaving: 12 → 8** banner for a minute after a [drop](#drop-alert).
 
 The labels follow the phone's language: Spanish on a phone set to Spanish, English otherwise. A key stays dimmed until
 the next update after a tap, about a second.
+
+## Drop alert
+
+When the participant count falls abruptly, for example because the meeting is wrapping up while Zoom is behind
+other windows, `watch` sends a notification that vibrates, chimes and lights up the night screen (*"People are
+leaving: 12 -> 8 in the meeting"*), and the widget shows a banner for a minute.
+
+A drop is measured from the highest count of the last 60 seconds: at least **2 people** and at least **25 %** of them
+must have left. One person leaving a meeting of two is not a drop; 12 → 8 or 4 → 2 is, whether they leave together or
+one by one within the minute. The drop has to show on two readings in a row (about 2 seconds), so a count Zoom
+misreads for a moment is ignored. After an alert, the next one is measured from the new count, so 12 → 8 → 4 warns twice. The meeting
+ending, or you leaving it, is not a drop.
+
+Change the thresholds with `-DropMin`, `-DropPercent` and `-DropWindow` on the `watch` command line (in the Startup
+shortcut), or turn the alert off with `-NoDropAlert`. Moving to a breakout room changes the count Zoom shows and can
+look like a drop.
 
 ## Leaving
 

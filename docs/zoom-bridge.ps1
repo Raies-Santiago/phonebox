@@ -6,7 +6,8 @@
   Reads the Zoom desktop client's meeting toolbar through Windows accessibility (MSAA), the same way a screen reader
   does, so it works while Zoom is minimized or behind other windows. Nothing goes through Zoom's servers.
 
-    zoom-bridge.ps1 watch    keeps the state on the agent (POST /api/push/zoom) while it runs; start it at sign-in
+    zoom-bridge.ps1 watch    keeps the state on the agent (POST /api/push/zoom) while it runs; start it at sign-in.
+                             It also notifies the phone when someone joins and when many people leave at once.
     zoom-bridge.ps1 state    prints the state once, as JSON
     zoom-bridge.ps1 mute     presses Mute / Unmute         (PhoneBox shortcut)
     zoom-bridge.ps1 video    presses Start / Stop video    (PhoneBox shortcut)
@@ -20,7 +21,13 @@ param(
     [ValidatePattern('^[A-Za-z0-9._-]{1,64}$')][string]$Key = 'zoom',
     [ValidateRange(0.3, 60)][double]$Interval = 1,
     # sends a phone notification when someone joins the meeting
-    [switch]$NoJoinNotification
+    [switch]$NoJoinNotification,
+    # warns when the participant count falls by at least -DropMin people and -DropPercent of the highest count seen
+    # in the last -DropWindow seconds
+    [switch]$NoDropAlert,
+    [ValidateRange(1, 1000)][int]$DropMin = 2,
+    [ValidateRange(1, 100)][int]$DropPercent = 25,
+    [ValidateRange(5, 3600)][int]$DropWindow = 60
 )
 $ErrorActionPreference = 'Stop'
 
@@ -219,6 +226,33 @@ function Send-Agent([string]$Path, $Body) {
 # A heartbeat keeps the value fresh; when the bridge stops, it expires and the widget says so.
 function Send-State($State) { Send-Agent "/api/push/$Key`?ttl=30" $State }
 
+# An abrupt drop: from the highest count of the last -DropWindow seconds, at least -DropMin people and -DropPercent
+# of them have left. 2 -> 1 is one person leaving; 12 -> 8 or 4 -> 2 is a drop.
+function Test-Drop([int]$Peak, [int]$Now) {
+    $gone = $Peak - $Now
+    $Peak -gt 0 -and $gone -ge $DropMin -and (100.0 * $gone / $Peak) -ge $DropPercent
+}
+
+# Watches the participant count of the meeting that is on. Step() takes each reading and returns the drop to report,
+# or $null. A drop counts once it shows on two readings in a row, so a count Zoom misreads for a moment is ignored.
+function New-DropWatch {
+    $w = [pscustomobject]@{ History = New-Object Collections.Generic.List[object]; Pending = $false }
+    $w | Add-Member ScriptMethod Step {
+        param($People, [datetime]$At)
+        $h = $this.History
+        if ($null -eq $People) { $h.Clear(); $this.Pending = $false; return $null }
+        $h.Add([pscustomobject]@{ At = $At; N = [int]$People })
+        while ($h.Count -gt 1 -and ($At - $h[0].At).TotalSeconds -gt $DropWindow) { $h.RemoveAt(0) }
+        $peak = ($h | Measure-Object N -Maximum).Maximum
+        if (-not (Test-Drop $peak $People)) { $this.Pending = $false; return $null }
+        if (-not $this.Pending) { $this.Pending = $true; return $null }
+        # report it once: from now on a new drop is measured from this count
+        $this.Pending = $false; $h.Clear(); $h.Add([pscustomobject]@{ At = $At; N = [int]$People })
+        [ordered]@{ from = [int]$peak; to = [int]$People }
+    }
+    $w
+}
+
 function Invoke-ZoomAction([string]$Which) {
     # only the toolbar of the meeting that is on: never the leftover one of a meeting that has ended
     $meeting = Find-Meeting
@@ -250,15 +284,27 @@ switch ($Action) {
         if (-not $mutex.WaitOne(0)) { Write-Host 'The Zoom bridge is already running.'; exit 0 }
         Write-Host "Zoom bridge: pushing to $Agent/api/push/$Key every $Interval s (Ctrl+C to stop)"
         $last = ''; $lastSent = [datetime]::MinValue; $lastPeople = $null
+        $drops = New-DropWatch; $drop = $null; $dropUntil = [datetime]::MinValue
         while ($true) {
             try {
                 $state = Get-ZoomState
+                $now = Get-Date
+                $people = if ($state.inMeeting) { $state.participants } else { $null }
+                $found = $drops.Step($people, $now)
+                if ($found -and -not $NoDropAlert) {
+                    # the widget shows it for a minute; "id" tells it apart from the previous one
+                    $drop = $found; $drop.id = [int64]($now.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds
+                    $dropUntil = $now.AddSeconds(60)
+                    Write-Host "$(Get-Date -Format T) participants dropped from $($found.from) to $($found.to)"
+                    try { Send-Agent '/api/notify' @{ title = 'Zoom'; text = "People are leaving: $($found.from) -> $($found.to) in the meeting"; level = 'warn'; vibrate = $true; sound = $true; wake = $true; seconds = 10 } } catch { }
+                }
+                if ($null -eq $people -or $now -ge $dropUntil) { $drop = $null }
+                if ($drop) { $state.drop = $drop }
                 $json = $state | ConvertTo-Json -Compress
                 if ($json -ne $last -or ((Get-Date) - $lastSent).TotalSeconds -ge 10) {
                     Send-State $state
                     $last = $json; $lastSent = Get-Date
                 }
-                $people = if ($state.inMeeting) { $state.participants } else { $null }
                 if (-not $NoJoinNotification -and $null -ne $people -and $null -ne $lastPeople -and $people -gt $lastPeople) {
                     try { Send-Agent '/api/notify' @{ title = 'Zoom'; text = "Someone joined: $people in the meeting"; level = 'info'; vibrate = $true; seconds = 4 } } catch { }
                 }

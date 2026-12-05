@@ -27,10 +27,14 @@
   button.confirm { background: var(--bad); animation: pulse .6s infinite alternate; }
   button.busy { opacity: .55; }
   button:disabled { opacity: .3; }
+  #alert { display: none; border-radius: 3vh; padding: 1.5vh 3vw; background: var(--warn); color: #111;
+           font-size: 6vh; text-align: center; animation: pulse .6s infinite alternate; }
+  #alert.on { display: block; }
   @keyframes pulse { to { filter: brightness(1.25); } }
 </style>
 
 <header><span class="dot" id="dot"></span><span id="status">…</span><span id="people"></span></header>
+<div id="alert"></div>
 <div class="keys">
   <button id="mic"><span class="i">🎤</span><span class="t"></span></button>
   <button id="cam"><span class="i">📷</span><span class="t"></span></button>
@@ -43,9 +47,11 @@
   const es = /^es\b/i.test(navigator.language || '');
   const T = es
     ? { noBridge: 'Puente apagado', noMeeting: 'Sin reunión', live: 'En reunión', muted: 'Muteado', mute: 'Mutear',
-        unmute: 'Activar mic', camOn: 'Apagar cámara', camOff: 'Prender cámara', leave: 'Salir', sure: '¿Salir?', people: 'pers.' }
+        unmute: 'Activar mic', camOn: 'Apagar cámara', camOff: 'Prender cámara', leave: 'Salir', sure: '¿Salir?', people: 'pers.',
+        drop: 'Se está yendo gente' }
     : { noBridge: 'Bridge off', noMeeting: 'No meeting', live: 'In meeting', muted: 'Muted', mute: 'Mute',
-        unmute: 'Unmute', camOn: 'Stop video', camOff: 'Start video', leave: 'Leave', sure: 'Leave?', people: 'ppl' };
+        unmute: 'Unmute', camOn: 'Stop video', camOff: 'Start video', leave: 'Leave', sure: 'Leave?', people: 'ppl',
+        drop: 'People are leaving' };
   const $ = (id) => document.getElementById(id);
   let zoom = null, confirmTimer = 0, busyUntil = 0;
 
@@ -65,6 +71,10 @@
     cam.querySelector('.i').textContent = on && zoom.videoOn === false ? '🚫' : '📷';
     cam.querySelector('.t').textContent = on && zoom.videoOn === false ? T.camOff : T.camOn;
     cam.classList.toggle('off', on && zoom.videoOn === false);
+    // the bridge keeps "drop" in the state for a minute after the participant count falls abruptly
+    const drop = on && zoom.drop;
+    $('alert').classList.toggle('on', !!drop);
+    $('alert').textContent = drop ? `⚠ ${T.drop}: ${drop.from} → ${drop.to}` : '';
     leave.querySelector('.t').textContent = confirmTimer ? T.sure : T.leave;
     leave.classList.toggle('confirm', !!confirmTimer);
     const busy = Date.now() < busyUntil;
