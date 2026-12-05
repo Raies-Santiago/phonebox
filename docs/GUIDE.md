@@ -853,6 +853,9 @@ for senders that cannot set headers). That key opens only the webhook endpoints,
 To show whether a GitHub Copilot CLI session is working or waiting for you (also from WSL2), see the
 [Copilot CLI guide](COPILOT-CLI.md).
 
+To show the Zoom meeting you are in and mute, stop the video or leave from the phone (Windows), see the
+[Zoom guide](ZOOM.md).
+
 ## Rules
 
 **Settings › Rules** lets the panel react to what happens on the computer. Each rule is *when → then*:
