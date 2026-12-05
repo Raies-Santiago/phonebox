@@ -1,0 +1,101 @@
+<!--
+  Zoom controls for a PhoneBox "Custom HTML" widget. Paste this file into the widget's HTML option.
+  Data: the Zoom bridge (docs/zoom-bridge.ps1 watch) pushes the meeting state to /api/push/zoom.
+  Buttons: the shortcuts zoom-mute, zoom-video and zoom-leave (see docs/ZOOM.md).
+  Leaving needs a second tap within 3 seconds.
+-->
+<style>
+  :root { --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444; --dim: #8a94a3; --key: rgba(255,255,255,.08); }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; gap: 3vh; padding: 3vh 3vw; box-sizing: border-box;
+         font: 600 7vh system-ui, sans-serif; color: #e5e7eb; user-select: none; -webkit-user-select: none; }
+  header { display: flex; align-items: center; gap: 2vw; min-height: 0; }
+  .dot { width: 4.5vh; height: 4.5vh; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 2vh var(--ok); }
+  .dot.muted { background: var(--warn); }
+  #status { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #people { font-size: 9vh; color: #fff; display: flex; align-items: center; gap: 1vw; }
+  #people small { font-size: 5vh; color: var(--dim); font-weight: 500; }
+  .keys { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 3vw; min-height: 0; }
+  button { border: 0; border-radius: 5vh; background: var(--key); color: inherit; font: inherit; font-size: 6vh;
+           display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1vh;
+           transition: background .15s, transform .08s; min-height: 0; padding: 0; }
+  button:active { transform: scale(.96); }
+  button .i { font-size: 20vh; line-height: 1; }
+  button.off { background: rgba(239,68,68,.28); color: #fecaca; }
+  button.leave { background: rgba(239,68,68,.55); color: #fff; }
+  button.confirm { background: var(--bad); animation: pulse .6s infinite alternate; }
+  button.busy { opacity: .55; }
+  button:disabled { opacity: .3; }
+  @keyframes pulse { to { filter: brightness(1.25); } }
+</style>
+
+<header><span class="dot" id="dot"></span><span id="status">…</span><span id="people"></span></header>
+<div class="keys">
+  <button id="mic"><span class="i">🎤</span><span class="t"></span></button>
+  <button id="cam"><span class="i">📷</span><span class="t"></span></button>
+  <button id="leave" class="leave"><span class="i">📞</span><span class="t"></span></button>
+</div>
+
+<script>
+  const KEY = 'zoom';
+  const IDS = { mic: 'zoom-mute', cam: 'zoom-video', leave: 'zoom-leave' };
+  const es = /^es\b/i.test(navigator.language || '');
+  const T = es
+    ? { noBridge: 'Puente apagado', noMeeting: 'Sin reunión', live: 'En reunión', muted: 'Muteado', mute: 'Mutear',
+        unmute: 'Activar mic', camOn: 'Apagar cámara', camOff: 'Prender cámara', leave: 'Salir', sure: '¿Salir?', people: 'pers.' }
+    : { noBridge: 'Bridge off', noMeeting: 'No meeting', live: 'In meeting', muted: 'Muted', mute: 'Mute',
+        unmute: 'Unmute', camOn: 'Stop video', camOff: 'Start video', leave: 'Leave', sure: 'Leave?', people: 'ppl' };
+  const $ = (id) => document.getElementById(id);
+  let zoom = null, confirmTimer = 0, busyUntil = 0;
+
+  function render() {
+    const on = !!(zoom && zoom.inMeeting);
+    $('dot').className = 'dot' + (on ? (zoom.muted ? ' muted' : ' live') : '');
+    $('status').textContent = !zoom ? T.noBridge : !on ? T.noMeeting : zoom.muted ? T.muted : T.live;
+    $('people').replaceChildren();
+    if (on && zoom.participants != null) {
+      const small = document.createElement('small'); small.textContent = '👥';
+      $('people').append(small, String(zoom.participants));
+    }
+    const mic = $('mic'), cam = $('cam'), leave = $('leave');
+    mic.querySelector('.i').textContent = on && zoom.muted ? '🔇' : '🎤';
+    mic.querySelector('.t').textContent = on && zoom.muted ? T.unmute : T.mute;
+    mic.classList.toggle('off', on && zoom.muted);
+    cam.querySelector('.i').textContent = on && zoom.videoOn === false ? '🚫' : '📷';
+    cam.querySelector('.t').textContent = on && zoom.videoOn === false ? T.camOff : T.camOn;
+    cam.classList.toggle('off', on && zoom.videoOn === false);
+    leave.querySelector('.t').textContent = confirmTimer ? T.sure : T.leave;
+    leave.classList.toggle('confirm', !!confirmTimer);
+    const busy = Date.now() < busyUntil;
+    for (const b of [mic, cam, leave]) { b.disabled = !on; b.classList.toggle('busy', busy); }
+  }
+
+  phonebox.on('push', (items) => {
+    const item = items && items[KEY];
+    zoom = item && item.data && typeof item.data === 'object' ? item.data : null;
+    busyUntil = 0;
+    if (!(zoom && zoom.inMeeting)) { clearTimeout(confirmTimer); confirmTimer = 0; }
+    render();
+  });
+
+  function press(which) {
+    if (!(zoom && zoom.inMeeting)) return;
+    busyUntil = Date.now() + 2500;
+    setTimeout(render, 2600);
+    phonebox.run(IDS[which]);
+    render();
+  }
+  $('mic').onclick = () => press('mic');
+  $('cam').onclick = () => press('cam');
+  $('leave').onclick = () => {
+    if (!confirmTimer) {
+      confirmTimer = setTimeout(() => { confirmTimer = 0; render(); }, 3000);
+      render();
+      return;
+    }
+    clearTimeout(confirmTimer); confirmTimer = 0;
+    press('leave');
+  };
+  render();
+</script>
