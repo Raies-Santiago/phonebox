@@ -24,6 +24,7 @@ import socket
 import sys
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -177,8 +178,15 @@ class Mirror:
         self.status = "starting"
         self.title = ""
         self.viewers = 0
+        self.made = deque(maxlen=120)   # when the last pictures were made, and sent: pictures a second for /state
+        self.sent = deque(maxlen=120)
         self.cond = threading.Condition()
         threading.Thread(target=self.run, daemon=True).start()
+
+    @staticmethod
+    def rate(times):
+        now = time.monotonic()
+        return round(sum(1 for t in list(times) if now - t <= 2) / 2, 1)
 
     def target(self):
         if self.hwnd and user32.IsWindow(self.hwnd):
@@ -216,13 +224,15 @@ class Mirror:
                             img = img.resize((self.width, max(1, round(img.height * self.width / img.width))),
                                              Image.BILINEAR)
                         out = io.BytesIO()
-                        img.save(out, "JPEG", quality=self.quality)
+                        # 4:4:4: full colour detail (the default halves it, which smears reds and blues)
+                        img.save(out, "JPEG", quality=self.quality, subsampling=0)
                         jpeg = out.getvalue()
             with self.cond:
                 self.status, self.title = status, title
                 if jpeg:
                     self.frame = jpeg
                     self.seq += 1
+                    self.made.append(time.monotonic())
                 self.cond.notify_all()
             time.sleep(max(0.0, 1 / self.fps - (time.perf_counter() - started)))
 
@@ -261,9 +271,9 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="w
                    minimized: 'The window is minimized: restore it (it may stay behind others).',
                    unreadable: 'That window cannot be read.', off: 'Cannot reach the PC…' };
   const $ = (id) => document.getElementById(id);
-  let state = {}, hideTimer = 0;
+  let state = {}, hideTimer = 0, streamAt = 0;
   $('crop').textContent = T.crop; $('pick').textContent = T.pick;
-  function startStream() { $('v').src = 'stream?t=' + Date.now(); }
+  function startStream() { streamAt = Date.now(); $('v').src = 'stream?t=' + streamAt; }
   $('v').onerror = () => setTimeout(startStream, 2000);
   startStream();
   function showBar() { $('bar').classList.remove('hide'); clearTimeout(hideTimer); hideTimer = setTimeout(() => $('bar').classList.add('hide'), 4000); }
@@ -272,6 +282,9 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="w
   async function call(path) { const r = await fetch(path, { cache: 'no-store' }); return r.json(); }
   async function poll() {
     try { state = await call('state'); } catch (_) { state = { status: 'off' }; }
+    // a stream that ended (the mirror restarted, the Wi-Fi dropped) leaves the last picture without an error:
+    // when the mirror counts no viewer, this page isn't getting pictures, so ask again
+    if (state.viewers === 0 && Date.now() - streamAt > 3000) startStream();
     $('title').textContent = state.title || '';
     $('crop').classList.toggle('on', !!state.crop);
     const m = { 'no-window': T.none, minimized: T.minimized, unreadable: T.unreadable, off: T.off }[state.status];
@@ -326,7 +339,9 @@ def make_handler(mirror, token):
             if route == "state":
                 hwnd = mirror.target()
                 return self.json({"status": mirror.status, "title": mirror.title, "crop": mirror.crop,
-                                  "hwnd": hwnd or 0, "picked": bool(mirror.hwnd), "viewers": mirror.viewers})
+                                  "hwnd": hwnd or 0, "picked": bool(mirror.hwnd), "viewers": mirror.viewers,
+                                  "fpsMade": Mirror.rate(mirror.made), "fpsSent": Mirror.rate(mirror.sent),
+                                  "kb": len(mirror.frame or b"") // 1024})
             if route == "windows":
                 console = kernel32.GetConsoleWindow() or 0
                 return self.json([w for w in windows() if w["hwnd"] != console])
@@ -363,6 +378,7 @@ def make_handler(mirror, token):
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
                                      str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
                     self.wfile.flush()
+                    mirror.sent.append(time.monotonic())
             except (BrokenPipeError, ConnectionError, OSError):
                 pass
             finally:
@@ -392,9 +408,9 @@ def token_file():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--port", type=int, default=8790)
-    ap.add_argument("--fps", type=float, default=10)
+    ap.add_argument("--fps", type=float, default=30, help="pictures a second, 1 to 60")
     ap.add_argument("--width", type=int, default=960, help="largest width sent to the phone, in pixels")
-    ap.add_argument("--quality", type=int, default=70, help="JPEG quality, 30 to 95")
+    ap.add_argument("--quality", type=int, default=85, help="JPEG quality, 30 to 95")
     ap.add_argument("--list", action="store_true", help="list the windows it can show and exit")
     args = ap.parse_args()
     if args.list:
@@ -407,7 +423,7 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,}", token):
         token = secrets.token_urlsafe(16)
         tf.write_text(token)
-    mirror = Mirror(max(1.0, min(args.fps, 30.0)), max(160, args.width), max(30, min(args.quality, 95)))
+    mirror = Mirror(max(1.0, min(args.fps, 60.0)), max(160, args.width), max(30, min(args.quality, 95)))
     server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(mirror, token))
     server.daemon_threads = True
     print("Video mirror: open on the phone (Web page widget):")
