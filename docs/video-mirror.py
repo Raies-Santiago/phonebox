@@ -34,7 +34,10 @@ from PIL import Image
 
 # Windows whose title looks like a video, best first, for when no window has been picked.
 VIDEO_TITLES = re.compile(r"YouTube|Netflix|Prime Video|Disney\+|Max\b|HBO|Twitch|Vimeo|Crunchyroll|Plex|Jellyfin|"
-                          r"VLC|mpv|Media Player|Películas y TV|Movies & TV|Kick\b|Star\+|Paramount", re.I)
+                          r"VLC|mpv|Media Player|Películas y TV|Movies & TV|Kick\b|Star\+|Paramount|"
+                          # the browsers' floating video window, which keeps playing whatever tab is shown
+                          r"Picture.in.[Pp]icture|Imagen en imagen|Pantalla en pantalla|Imagen dentro de imagen", re.I)
+PIP_TITLE = re.compile(r"^(Picture.in.[Pp]icture|Imagen en imagen|Pantalla en pantalla|Imagen dentro de imagen)$", re.I)
 
 user32, gdi32, dwmapi, kernel32 = ctypes.windll.user32, ctypes.windll.gdi32, ctypes.windll.dwmapi, ctypes.windll.kernel32
 # handles are pointer-sized: without these, ctypes would cut them to 32 bits
@@ -83,11 +86,14 @@ def windows():
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def each(hwnd, _):
-        if not user32.IsWindowVisible(hwnd) or user32.GetWindow(hwnd, 4):  # GW_OWNER: tool windows and dialogs
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        title = title_of(hwnd)
+        # an owned window is a dialog or a tool window, except a browser's picture-in-picture window
+        if user32.GetWindow(hwnd, 4) and not PIP_TITLE.match(title.strip()):  # GW_OWNER
             return True
         cloaked = wt.DWORD()
         dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
-        title = title_of(hwnd)
         if cloaked.value or not title.strip() or title in ("Program Manager",):
             return True
         found.append({"hwnd": int(hwnd), "title": title, "minimized": bool(user32.IsIconic(hwnd))})
@@ -98,10 +104,12 @@ def windows():
 
 
 def guess_video_window():
-    for w in windows():
-        if VIDEO_TITLES.search(w["title"]):
+    found = [w for w in windows() if VIDEO_TITLES.search(w["title"])]
+    # a picture-in-picture window first: it plays on while the browser shows another tab
+    for w in found:
+        if PIP_TITLE.match(w["title"].strip()):
             return w["hwnd"]
-    return None
+    return found[0]["hwnd"] if found else None
 
 
 def grab(hwnd):
@@ -172,6 +180,7 @@ class Mirror:
     def __init__(self, fps, width, quality):
         self.fps, self.width, self.quality = fps, width, quality
         self.hwnd = None          # picked on the phone; None = the first window that looks like a video
+        self.last_seen = None     # the last window shown
         self.crop = True
         self.cropper = MotionCrop()
         self.frame = None         # latest JPEG
@@ -210,8 +219,14 @@ class Mirror:
                 self.cropper = MotionCrop()
                 last_target = hwnd
             jpeg, status, title = None, "ok", ""
+            if hwnd:
+                self.last_seen = hwnd
             if not hwnd:
-                status = "no-window"
+                # the window that showed the video is still there, its title no longer says so: the browser shows
+                # another tab, and it draws only the tab that is shown
+                gone = not (self.last_seen and user32.IsWindow(self.last_seen))
+                status = "no-window" if gone else "other-tab"
+                title = "" if gone else title_of(self.last_seen)
             else:
                 title = title_of(hwnd)
                 if user32.IsIconic(hwnd):
@@ -277,11 +292,17 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="w
   const T = es ? { crop: 'Solo el video', pick: 'Ventana', auto: 'Automática (la que parezca un video)',
                    none: 'No encuentro una ventana con un video. Tocá «Ventana» para elegir una.',
                    minimized: 'La ventana está minimizada: restaurala (puede quedar detrás de otras).',
-                   unreadable: 'No se puede leer esa ventana.', off: 'No llego a la PC…' }
+                   unreadable: 'No se puede leer esa ventana.', off: 'No llego a la PC…',
+                   otherTab: 'El navegador está mostrando otra pestaña, y solo dibuja la que está a la vista. ' +
+                             'Volvé a la pestaña del video, pasala a una ventana propia (arrastrala afuera) ' +
+                             'o usá «Imagen en imagen».' }
                : { crop: 'Video only', pick: 'Window', auto: 'Automatic (whichever looks like a video)',
                    none: 'No window with a video found. Tap “Window” to pick one.',
                    minimized: 'The window is minimized: restore it (it may stay behind others).',
-                   unreadable: 'That window cannot be read.', off: 'Cannot reach the PC…' };
+                   unreadable: 'That window cannot be read.', off: 'Cannot reach the PC…',
+                   otherTab: 'The browser shows another tab, and it draws only the one that is shown. ' +
+                             'Go back to the video\'s tab, drag it out into a window of its own, ' +
+                             'or use Picture-in-Picture.' };
   const $ = (id) => document.getElementById(id);
   let state = {}, hideTimer = 0, streamAt = 0, onScreen = true;
   $('crop').textContent = T.crop; $('pick').textContent = T.pick;
@@ -311,7 +332,8 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="w
     if (state.viewers === 0 && Date.now() - streamAt > 3000) startStream();
     $('title').textContent = state.title || '';
     $('crop').classList.toggle('on', !!state.crop);
-    const m = { 'no-window': T.none, minimized: T.minimized, unreadable: T.unreadable, off: T.off }[state.status];
+    const m = { 'no-window': T.none, minimized: T.minimized, unreadable: T.unreadable, off: T.off,
+                'other-tab': T.otherTab }[state.status];
     $('msg').textContent = m || '';
     $('v').style.opacity = m ? '.25' : '1';
   }
