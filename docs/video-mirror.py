@@ -59,6 +59,7 @@ except Exception:
     pass
 
 PW_CLIENTONLY, PW_RENDERFULLCONTENT = 1, 2
+IDLE_FPS = 2  # pictures a second while the page is off the phone's screen
 DWMWA_CLOAKED = 14
 
 
@@ -180,6 +181,9 @@ class Mirror:
         self.viewers = 0
         self.made = deque(maxlen=120)   # when the last pictures were made, and sent: pictures a second for /state
         self.sent = deque(maxlen=120)
+        self.active = set()             # the streams open now, by the "t" the page opened them with
+        self.idle = set()               # those whose page is off the phone's screen
+        self.wake = threading.Event()
         self.cond = threading.Condition()
         threading.Thread(target=self.run, daemon=True).start()
 
@@ -234,7 +238,15 @@ class Mirror:
                     self.seq += 1
                     self.made.append(time.monotonic())
                 self.cond.notify_all()
-            time.sleep(max(0.0, 1 / self.fps - (time.perf_counter() - started)))
+            # full speed while some page shows the picture, a couple a second while every one is off screen; a page
+            # coming back wakes it at once
+            fps = self.fps if self.on_screen() else min(self.fps, IDLE_FPS)
+            self.wake.wait(max(0.0, 1 / fps - (time.perf_counter() - started)))
+            self.wake.clear()
+
+    def on_screen(self):
+        with self.cond:
+            return any(s not in self.idle for s in self.active)
 
 
 PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -271,10 +283,22 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="w
                    minimized: 'The window is minimized: restore it (it may stay behind others).',
                    unreadable: 'That window cannot be read.', off: 'Cannot reach the PC…' };
   const $ = (id) => document.getElementById(id);
-  let state = {}, hideTimer = 0, streamAt = 0;
+  let state = {}, hideTimer = 0, streamAt = 0, onScreen = true;
   $('crop').textContent = T.crop; $('pick').textContent = T.pick;
-  function startStream() { streamAt = Date.now(); $('v').src = 'stream?t=' + streamAt; }
+  // the stream's id ("t"): the page tells the mirror by it whether it is on the screen
+  const tellRate = () => fetch('rate?t=' + streamAt + '&on=' + (onScreen ? 1 : 0), { cache: 'no-store' }).catch(() => {});
+  function startStream() { streamAt = Date.now(); $('v').src = 'stream?t=' + streamAt; if (!onScreen) tellRate(); }
   $('v').onerror = () => setTimeout(startStream, 2000);
+  // The panel keeps the other pages' widgets loaded. While this one is off the phone's screen the mirror slows down to
+  // a couple of pictures a second, so the computer and the Wi-Fi rest; it is not stopped, so a page that comes back
+  // shows a picture at once.
+  // After a swipe the IntersectionObserver tells at once. After a jump to a far page (the page dots, /api/goto) the
+  // WebView tells a frame that comes back on screen up to ten seconds late, so it shows two pictures a second until then.
+  // Animation frames are no better: they keep running on the pages next to the one shown.
+  new IntersectionObserver((entries) => {
+    const now = entries[entries.length - 1].isIntersecting;
+    if (now !== onScreen) { onScreen = now; tellRate(); }
+  }).observe(document.documentElement);
   startStream();
   function showBar() { $('bar').classList.remove('hide'); clearTimeout(hideTimer); hideTimer = setTimeout(() => $('bar').classList.add('hide'), 4000); }
   document.addEventListener('pointerdown', (e) => { if (!$('list').contains(e.target)) showBar(); });
@@ -341,7 +365,7 @@ def make_handler(mirror, token):
                 return self.json({"status": mirror.status, "title": mirror.title, "crop": mirror.crop,
                                   "hwnd": hwnd or 0, "picked": bool(mirror.hwnd), "viewers": mirror.viewers,
                                   "fpsMade": Mirror.rate(mirror.made), "fpsSent": Mirror.rate(mirror.sent),
-                                  "kb": len(mirror.frame or b"") // 1024})
+                                  "kb": len(mirror.frame or b"") // 1024, "onScreen": mirror.on_screen()})
             if route == "windows":
                 console = kernel32.GetConsoleWindow() or 0
                 return self.json([w for w in windows() if w["hwnd"] != console])
@@ -356,17 +380,28 @@ def make_handler(mirror, token):
             if route == "frame.jpg":
                 return self.send(200, mirror.frame or b"", "image/jpeg") if mirror.frame else self.send(204, b"", "image/jpeg")
             if route == "stream":
-                return self.stream()
+                return self.stream((q.get("t") or [""])[0])
+            if route == "rate":
+                sid, on = (q.get("t") or [""])[0], (q.get("on") or ["1"])[0] == "1"
+                if sid:
+                    with mirror.cond:
+                        (mirror.idle.discard if on else mirror.idle.add)(sid)
+                    mirror.wake.set()
+                return self.json({"ok": True})
             return self.send(404, b"not found", "text/plain")
 
-        def stream(self):
+        def stream(self, sid):
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
-            mirror.viewers += 1
+            sid = sid or secrets.token_hex(4)
+            with mirror.cond:
+                mirror.viewers += 1
+                mirror.active.add(sid)
+            mirror.wake.set()
             seen = -1
             try:
                 while True:
@@ -382,7 +417,10 @@ def make_handler(mirror, token):
             except (BrokenPipeError, ConnectionError, OSError):
                 pass
             finally:
-                mirror.viewers -= 1
+                with mirror.cond:
+                    mirror.viewers -= 1
+                    mirror.active.discard(sid)
+                    mirror.idle.discard(sid)
 
     return Handler
 
