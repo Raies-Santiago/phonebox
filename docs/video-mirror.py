@@ -60,6 +60,9 @@ try:
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # per-monitor v2: real pixels, not scaled ones
 except Exception:
     pass
+# Windows rounds short sleeps up to its 15.6 ms tick by default: at 30 pictures a second that alone lost a third of
+# them. 1 ms ticks while this runs.
+ctypes.windll.winmm.timeBeginPeriod(1)
 
 PW_CLIENTONLY, PW_RENDERFULLCONTENT = 1, 2
 IDLE_FPS = 2  # pictures a second while the page is off the phone's screen
@@ -209,6 +212,7 @@ class Mirror:
 
     def run(self):
         last_target = None
+        due = time.perf_counter()  # when the next picture is due: a steady beat, not "wait after each one"
         while True:
             started = time.perf_counter()
             if self.viewers == 0:
@@ -256,7 +260,11 @@ class Mirror:
             # full speed while some page shows the picture, a couple a second while every one is off screen; a page
             # coming back wakes it at once
             fps = self.fps if self.on_screen() else min(self.fps, IDLE_FPS)
-            self.wake.wait(max(0.0, 1 / fps - (time.perf_counter() - started)))
+            now = time.perf_counter()
+            # a picture that took long moves the beat on rather than rushing the next ones out to catch up
+            due = max(due + 1 / fps, now) if due >= started - 1 / fps else now + 1 / fps
+            if self.wake.wait(max(0.0, due - now)):
+                due = time.perf_counter()
             self.wake.clear()
 
     def on_screen(self):
@@ -419,6 +427,11 @@ def make_handler(mirror, token):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
+            # A phone's Wi-Fi goes quiet for up to a second every so often (seen on 2.4 GHz). With Windows' large send
+            # buffer the pictures made meanwhile then arrive late, in a rush; a small one holds the writer back
+            # instead, so after the pause the phone gets the picture of now.
+            self.wfile.flush()
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 64 * 1024)
             sid = sid or secrets.token_hex(4)
             with mirror.cond:
                 mirror.viewers += 1
